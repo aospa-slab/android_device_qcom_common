@@ -36,12 +36,20 @@ KERNEL_TECHPACK_PREBUILT_DIR := $(KERNEL_PREBUILT_DIR)/vendor_dlkm
 # destination. Additionally, Module.symvers will be copied to resolve dependencies.
 ifneq ($(wildcard $(KERNEL_PREBUILT_DIR)/techpack.built),)
 KBUILD_REQUIRED_KOS :=
-ifeq ($(LOCAL_MODULE_STEM), Module.symvers)
+ifneq ($(filter Module.symvers,$(LOCAL_MODULE_STEM) $(LOCAL_MODULE_KBUILD_NAME)),)
 	LOCAL_USE_PREBUILT_COPY := true
 endif
 
 ifneq ($(wildcard $(KERNEL_TECHPACK_PREBUILT_DIR)/$(LOCAL_MODULE)),)
 	LOCAL_USE_PREBUILT_COPY := true
+endif
+# Without a kernel kit (.config) a module with no prebuilt cannot be built here either: keep the
+# definition so the tree parses, and fail only if something actually installs it.
+ifneq ($(LOCAL_USE_PREBUILT_COPY),true)
+ifeq ($(wildcard $(KERNEL_PREBUILT_DIR)/.config),)
+$(warning $(LOCAL_MODULE): no prebuilt in $(KERNEL_TECHPACK_PREBUILT_DIR))
+	LOCAL_USE_PREBUILT_COPY := true
+endif
 endif
 endif
 
@@ -183,6 +191,7 @@ $(MODULE_KP_COMBINED_TARGET): inter_dir      := $(call intermediates-dir-for,DLK
 $(MODULE_KP_COMBINED_TARGET): ko_dirs        := $(LOCAL_MODULE_KO_DIRS)
 $(MODULE_KP_COMBINED_TARGET): platform       := $(TARGET_BOARD_PLATFORM)
 $(MODULE_KP_COMBINED_TARGET): subtarget_re   := $(LOCAL_MODULE_DDK_SUBTARGET_REGEX)
+$(MODULE_KP_COMBINED_TARGET): module_build_jobs := $(KERNEL_MODULE_BUILD_JOBS)
 $(MODULE_KP_COMBINED_TARGET): extra_args     := $(LOCAL_MODULE_DDK_EXTRA_ARGS)
 $(MODULE_KP_COMBINED_TARGET): $(MODULE_KP_COMMON_TARGET) $(sort $(foreach m,$(KBUILD_REQUIRED_KOS),$(call intermediates-dir-for,DLKM,$m)/Module.symvers))
 	export ANDROID_BUILD_TOP=$$(pwd) ; export KP_OUT_DIR=$$(cd $(KP_DLKM_INTERMEDIATE)/kernel_platform ; pwd) ; \
@@ -191,6 +200,7 @@ $(MODULE_KP_COMBINED_TARGET): $(MODULE_KP_COMMON_TARGET) $(sort $(foreach m,$(KB
 	    OUT_DIR=$${KP_OUT_DIR} \
 	    KERNEL_KIT=$${ANDROID_BUILD_TOP}/$(KERNEL_PREBUILT_DIR) \
 	    ENABLE_DDK_BUILD=$(ddk_build) \
+	    KERNEL_MODULE_BUILD_JOBS="$(module_build_jobs)" \
 	    ALLOW_UNSAFE_DDK_HEADERS=$(unsafe_hdrs) \
 	    INTERMEDIATE_DIR=$${ANDROID_BUILD_TOP}/$(inter_dir) \
 	    KO_DIRS="$(ko_dirs)" \
@@ -215,7 +225,7 @@ else
 
 $(info $(KERNEL_TECHPACK_PREBUILT_DIR)/$(LOCAL_MODULE) exist)
 
-ifeq ($(LOCAL_MODULE_STEM), Module.symvers)
+ifneq ($(filter Module.symvers,$(LOCAL_MODULE_STEM) $(LOCAL_MODULE_KBUILD_NAME)),)
 	LOCAL_PREBUILT_PATH := $(KERNEL_PREBUILT_DIR)/Module.symvers
 else
 	LOCAL_PREBUILT_PATH := $(KERNEL_TECHPACK_PREBUILT_DIR)/$(LOCAL_MODULE)
@@ -231,6 +241,20 @@ $(MODULE_KP_TARGET): $(LOCAL_PREBUILT_PATH)
 	echo "Copy $(src_path) to $(target_path)..."
 	mkdir -p $(shell dirname $(target_path))
 	cp -ardf ${src_path} $(target_path)
+
+# A copied KO still needs the Module.symvers that dependents list in their
+# LOCAL_ADDITIONAL_DEPENDENCIES; take its exports from the staged Module.symvers.
+ifneq ($(filter %.ko,$(LOCAL_MODULE_KBUILD_NAME)),)
+intermediate_export_symvers := $(call local-intermediates-dir)/Module.symvers
+$(intermediate_export_symvers): local_module_kbuild_name := $(LOCAL_MODULE_KBUILD_NAME)
+$(intermediate_export_symvers): $(KERNEL_PREBUILT_DIR)/Module.symvers
+	mkdir -p $(dir $@)
+	-grep $(basename $(notdir $(local_module_kbuild_name))) $< > $@
+	touch $@
+
+LOCAL_INTERMEDIATE_TARGETS += $(intermediate_export_symvers)
+intermediate_export_symvers :=
+endif
 
 endif
 
